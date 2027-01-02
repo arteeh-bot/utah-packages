@@ -50,6 +50,14 @@ class SourceAlertTests(unittest.TestCase):
         self.assertNotIn("fine", body)
         self.assertEqual(previous_findings(body), {"rejected": [], "mismatched": ["changed"]})
 
+    def test_reports_each_comparison_even_when_the_files_match(self) -> None:
+        entries = [dict(MISMATCH["mismatches"][0], contents=value) for value in ("same", "different", "unknown")]
+        action, body = self.run_tool(dict(MISMATCH, mismatches=entries))
+        self.assertEqual(action, "open")
+        self.assertIn("Unpacked files match the verified copy.", body)
+        self.assertIn("Unpacked files differ from the verified copy.", body)
+        self.assertIn("Could not compare unpacked files.", body)
+
     def test_does_nothing_when_every_source_is_good(self) -> None:
         self.assertEqual(self.run_tool(GOOD)[0], "none")
 

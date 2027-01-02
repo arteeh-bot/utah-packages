@@ -120,19 +120,30 @@ def render(reports: dict[str, dict], state: dict, checked: int, total: int, comp
                 lines.append(f"- **{name}** (found by an earlier run; this one could not check it)")
         lines.append("")
 
+    def mismatch_details(item: dict) -> list[str]:
+        comparisons = {
+            "same": "Unpacked files match the verified copy.",
+            "different": "Unpacked files differ from the verified copy.",
+        }
+        lines = []
+        for entry in item.get("mismatches", []):
+            result = comparisons.get(entry.get("contents"), "Could not compare unpacked files.")
+            lines.append(
+                f"{code(entry['url'])} served SHA-512 {code(entry['actual'])}, "
+                f"expected {code(entry['expected'])}. {result}"
+            )
+        return lines
+
     section(
         "rejected", "No usable source", "These packages cannot be built until this is fixed.",
-        lambda item: [code(item.get("error", "no error recorded"))],
+        lambda item: [code(item.get("error", "no error recorded"))] + mismatch_details(item),
     )
     section(
         "mismatched", "Built from a backup",
         "A configured address served other bytes than the lock records. A backup served the recorded "
-        "bytes, so builds use an unchanged source. **Find out why the bytes changed:** compare the "
-        "unpacked files with the upstream tag. Do not record the new checksum before that.",
-        lambda item: [
-            f"{code(entry['url'])} served SHA-512 {code(entry['actual'])}, expected {code(entry['expected'])}"
-            for entry in item["mismatches"]
-        ] + [f"used instead: {code(item.get('resolved_url', 'unknown'))}"],
+        "bytes, so builds use an unchanged source. The comparison uses that verified copy. "
+        "Investigate the mismatch before recording a new checksum.",
+        lambda item: mismatch_details(item) + [f"used instead: {code(item.get('resolved_url', 'unknown'))}"],
     )
     lines.extend([
         "See `docs/skills/supply-chain-provenance.md`. This issue closes itself after a complete run "

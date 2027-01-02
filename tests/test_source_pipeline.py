@@ -13,6 +13,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import tarfile
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -675,6 +676,36 @@ class FetchRetryTests(unittest.TestCase):
             report = json.loads((root / "reports" / "demo.json").read_text())
             return result, report, final.read_bytes() if final.exists() else None
 
+    def test_compares_each_mismatch_with_the_locked_archive(self) -> None:
+        def make_archive(path, data, mode=0o644, target="file", mtime=0):
+            with tarfile.open(path, "w:gz") as archive:
+                member = tarfile.TarInfo("demo/file")
+                member.size = len(data)
+                member.mode = mode
+                member.mtime = mtime
+                archive.addfile(member, io.BytesIO(data))
+                link = tarfile.TarInfo("demo/link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = target
+                archive.addfile(link)
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / f"{n}.tar.gz" for n in range(6)]
+            make_archive(paths[0], b"original", mtime=123)
+            make_archive(paths[1], b"changed")
+            make_archive(paths[2], b"original", mode=0o755)
+            make_archive(paths[3], b"original", target="other")
+            paths[4].write_bytes(GZ + b"broken")
+            make_archive(paths[5], b"original")
+            candidate = Path(directory) / "candidate"
+            mismatches = []
+            urls = [path.as_uri() for path in paths]
+            chosen = fetch_with_fallbacks(urls, candidate, digest(paths[-1], "sha512"), mismatches)
+            self.assertEqual(chosen, urls[-1])
+            self.assertEqual(candidate.read_bytes(), paths[-1].read_bytes())
+            self.assertEqual([item["contents"] for item in mismatches],
+                             ["same", "different", "different", "different", "unknown"])
+
     def test_a_digest_mismatch_uses_a_mirror_with_the_locked_bytes_and_reports_it(self) -> None:
         result, report, accepted = self.run_with_a_changed_upstream(GZ + b"locked bytes")
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -692,7 +723,7 @@ class FetchRetryTests(unittest.TestCase):
         self.assertIsNone(accepted)
         self.assertEqual(report["result"], "rejected")
         self.assertIn("SHA-512 mismatch", report["error"])
-        self.assertEqual(len(report["mismatches"]), 2)
+        self.assertEqual([item["contents"] for item in report["mismatches"]], ["unknown", "unknown"])
 
 
 class UnavailableSourceTests(unittest.TestCase):

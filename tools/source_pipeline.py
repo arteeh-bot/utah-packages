@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import re
 import urllib.error
@@ -202,6 +203,38 @@ def fetch_required(url: str, destination: Path, what: str, expected_sha512: str 
         raise RuntimeError(f"{what} could not be fetched: {error}") from error
 
 
+def archive_tree(path: Path) -> dict | None:
+    """Fingerprint tar members without extracting untrusted paths or following links."""
+    tree = {}
+    remaining = 512 * 1024 * 1024
+    try:
+        with tarfile.open(path, "r:*") as archive:
+            for member in archive:
+                name = member.name
+                if (len(tree) >= 100_000 or name in tree or name.startswith("/")
+                        or ".." in name.split("/") or member.size < 0):
+                    return None
+                remaining -= member.size
+                if remaining < 0:
+                    return None
+                if member.isfile():
+                    with archive.extractfile(member) as stream:
+                        value = ("file", hashlib.file_digest(stream, "sha256").digest())
+                elif member.isdir():
+                    value = ("directory",)
+                elif member.issym():
+                    value = ("symlink", member.linkname)
+                elif member.islnk():
+                    value = ("hardlink", member.linkname)
+                else:
+                    return None
+                tree[name] = (member.mode, value)
+    except Exception:
+        # Even a malformed compression stream must not prevent a verified fallback.
+        return None
+    return tree or None
+
+
 def fetch_with_fallbacks(
     urls: list[str], destination: Path, expected_sha512: str | None = None, mismatches: list[dict] | None = None
 ) -> str:
@@ -222,13 +255,22 @@ def fetch_with_fallbacks(
     """
     errors: list[str] = []
     all_unavailable = True
+    rejected_trees = []
     for url in urls:
         try:
             fetch(url, destination, expected_sha512=expected_sha512)
             if expected_sha512 and (actual := digest(destination, "sha512")) != expected_sha512:
                 if mismatches is not None:
-                    mismatches.append({"url": url, "expected": expected_sha512, "actual": actual})
+                    entry = {"url": url, "expected": expected_sha512, "actual": actual, "contents": "unknown"}
+                    mismatches.append(entry)
+                    # The next fetch overwrites this candidate.
+                    rejected_trees.append((entry, archive_tree(destination)))
                 raise RuntimeError(f"SHA-512 mismatch: expected {expected_sha512}, got {actual}")
+            if rejected_trees:
+                trusted = archive_tree(destination)
+                for entry, tree in rejected_trees:
+                    if tree is not None and trusted is not None:
+                        entry["contents"] = "same" if tree == trusted else "different"
             return url
         except RuntimeError as error:
             all_unavailable = all_unavailable and isinstance(error, UnavailableSource)
